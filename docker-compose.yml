@@ -1,0 +1,182 @@
+services:
+  postgres17:
+    image: postgres:17
+    container_name: postgres17_migration
+    restart: unless-stopped
+
+    environment:
+      # Basic PostgreSQL configuration
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ChangeMeToSecurePassword123!}
+
+      # Initialize with specific settings for migration compatibility
+      POSTGRES_INITDB_ARGS: >-
+        --encoding=UTF-8
+        --lc-collate=C
+        --lc-ctype=C
+        --auth-host=scram-sha-256
+        --auth-local=trust
+
+      # Timezone setting
+      TZ: UTC
+
+    ports:
+      # Using port 5433 to avoid conflict with existing PostgreSQL 12 on 5432
+      - "${POSTGRES_PORT:-5433}:5432"
+
+    volumes:
+      # Persistent data storage
+      - ./docker/postgres17/data:/var/lib/postgresql/data
+
+      # Mount directories for migration files
+      - ./docker/postgres17/dumps:/dumps:ro
+      - ./docker/postgres17/backups:/backups
+      - ./docker/postgres17/scripts:/docker-entrypoint-initdb.d:ro
+
+      # Optional: mount custom configuration
+      - ./docker/postgres17/optional/config/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./docker/postgres17/optional/config/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+
+      # Logs directory
+      - ./docker/postgres17/logs:/var/log/postgresql
+
+    # Enhanced PostgreSQL configuration for migration and performance
+    command: >
+      postgres
+      -c config_file=/etc/postgresql/postgresql.conf
+      -c hba_file=/etc/postgresql/pg_hba.conf
+      -c shared_preload_libraries=''
+      -c max_connections=${MAX_CONNECTIONS:-200}
+      -c shared_buffers=${SHARED_BUFFERS:-256MB}
+      -c effective_cache_size=${EFFECTIVE_CACHE_SIZE:-1GB}
+      -c maintenance_work_mem=${MAINTENANCE_WORK_MEM:-64MB}
+      -c checkpoint_completion_target=0.9
+      -c wal_buffers=16MB
+      -c default_statistics_target=100
+      -c random_page_cost=1.1
+      -c effective_io_concurrency=200
+      -c work_mem=4MB
+      -c max_worker_processes=8
+      -c max_parallel_workers_per_gather=2
+      -c max_parallel_workers=8
+      -c max_parallel_maintenance_workers=2
+      -c log_destination=stderr
+      -c log_statement=none
+      -c log_duration=off
+      -c log_lock_waits=on
+      -c log_temp_files=0
+      -c log_autovacuum_min_duration=0
+      -c log_checkpoints=on
+      -c log_connections=on
+      -c log_disconnections=on
+      -c log_line_prefix='%t [%p]: [%l-1] user=%u,db=%d,app=%a,client=%h '
+
+    # Health check to ensure PostgreSQL is ready
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+    # Resource limits to prevent overwhelming the system
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+        reservations:
+          cpus: "0.5"
+          memory: 512M
+
+    # Security options
+    security_opt:
+      - no-new-privileges:true
+
+    # Run as non-root user inside container
+    user: "999:999" # postgres user/group
+
+    # Network configuration
+    networks:
+      - postgres_network
+
+  # Optional: pgAdmin for database management
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: pgadmin_migration
+    restart: unless-stopped
+
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@migration.local}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-ChangeMeToSecurePassword123!}
+      PGADMIN_CONFIG_ENHANCED_COOKIE_PROTECTION: "True"
+      PGADMIN_CONFIG_LOGIN_BANNER: "PostgreSQL Migration Environment"
+
+    ports:
+      - "${PGADMIN_PORT:-48080}:80"
+
+    volumes:
+      - ./docker/pgadmin/data:/var/lib/pgadmin
+      - ./docker/pgadmin/config/servers.json:/pgadmin4/servers.json:ro
+
+    depends_on:
+      postgres17:
+        condition: service_healthy
+
+    networks:
+      - postgres_network
+
+    # Uncomment to disable pgAdmin (for production)
+    # profiles:
+    #   - development
+
+  # Optional: Backup service for automated backups
+  backup:
+    image: postgres:17
+    container_name: postgres_backup
+    restart: "no" # Only run when explicitly called
+
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ChangeMeToSecurePassword123!}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-ChangeMeToSecurePassword123!}
+
+    volumes:
+      - ./docker/posgres17/backups:/backups
+      - ./docker/posgres17/scripts/backup.sh:/backup.sh:ro
+
+    depends_on:
+      postgres17:
+        condition: service_healthy
+
+    networks:
+      - postgres_network
+
+    # This service is designed to be run manually
+    profiles:
+      - backup
+
+    command: ["/bin/sh", "/backup.sh"]
+
+#volumes:
+  # Main data volume for PostgreSQL 17
+#  postgres17_data:
+#    driver: local
+#    driver_opts:
+#      type: none
+ #     o: bind
+ #     device: ${DATA_PATH:-./data/postgres17}
+
+  # pgAdmin data volume
+#  pgadmin_data:
+#    driver: local
+
+networks:
+  postgres_network:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: postgres17-br
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
