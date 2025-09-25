@@ -1,1 +1,6 @@
 .env
+olddb/
+docker/pgadmin.tar
+rootfs/
+spds_scripts/
+docker/pgadmin/data/spds.bkp
